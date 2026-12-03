@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { config, pathUrl } from './config.js';
 import { pool } from './db.js';
-import { layout } from './views.js';
+import { layout, esc } from './views.js';
 
 // Modul SSO. Bila ePortal tidak memakai OpenID Connect, cukup ganti file ini:
 // panggil signIn(req, { sub, name, email }) setelah identitas pengguna terverifikasi.
@@ -12,7 +12,7 @@ export const auth = express.Router();
 async function signIn(req, { sub, name, email }) {
   const { rows } = await pool.query(
     `INSERT INTO users (sub, name, email) VALUES ($1, $2, $3)
-     ON CONFLICT (sub) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email RETURNING id, sub, name`,
+     ON CONFLICT (sub) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email RETURNING id, sub, name, email`,
     [sub, name, email || null]);
   await new Promise((ok, no) => req.session.regenerate((e) => (e ? no(e) : ok())));
   req.session.user = rows[0];
@@ -38,6 +38,42 @@ if (config.authMode === 'dev') {
     await signIn(req, { sub: who, name: demo[who] });
     res.redirect(pathUrl('/'));
   });
+} else if (config.authMode === 'eportal') {
+  auth.get('/login', (req, res) => res.send(layout(req, 'Masuk', `<section class="card">
+    <h2>Masuk dengan E-Portal UIKA</h2>
+    <p class="small">Silakan masuk melalui E-Portal UIKA untuk menggunakan layanan ini.</p>
+    <div class="row"><a class="btn" href="${esc(config.sso.loginUrl)}">Buka E-Portal UIKA</a></div>
+  </section>`)));
+
+  async function handleEportalCallback(req, res) {
+    const token = req.query.token;
+    if (!token || typeof token !== 'string') return res.status(400).send('Token SSO tidak ditemukan.');
+    const moduleId = typeof req.query.appModule_id === 'string' && req.query.appModule_id ? req.query.appModule_id : config.sso.moduleId;
+    const url = new URL(`${config.sso.baseUrl}/api/sso/introspect`);
+    if (moduleId) url.searchParams.set('appModule_id', moduleId);
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-SSO-Client-ID': config.sso.clientId,
+        'X-SSO-Client-Secret': config.sso.clientSecret,
+        Accept: 'application/json',
+      },
+    });
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data?.valid || !data?.user?.sso_id) return res.status(401).send('Login SSO gagal atau token tidak valid.');
+    if (data.user.is_active === false) return res.status(403).send('Akun SSO tidak aktif.');
+    if (moduleId && data.access && data.access.has_access === false) return res.status(403).send('Anda tidak memiliki akses ke modul ini.');
+    await signIn(req, {
+      sub: String(data.user.sso_id),
+      name: data.user.name || data.user.email || String(data.user.sso_id),
+      email: data.user.email,
+    });
+    res.redirect(pathUrl('/'));
+  }
+
+  auth.get('/sso/callback', handleEportalCallback);
+  auth.get('/auth/callback', handleEportalCallback);
 } else {
   auth.get('/login', async (req, res) => {
     const d = await discover();
@@ -76,7 +112,11 @@ if (config.authMode === 'dev') {
   });
 }
 
-export const isAdmin = (user) => !!user && (config.adminSubs.includes(user.sub) || (config.authMode === 'dev' && user.sub === 'admin'));
+export const isAdmin = (user) => !!user && (
+  config.adminSubs.includes(user.sub)
+  || (!!user.email && config.adminSubs.includes(user.email))
+  || (config.authMode === 'dev' && user.sub === 'admin')
+);
 export const requireUser = (req, res, next) => (req.session.user ? next() : res.redirect(pathUrl('/login')));
 export const requireAdmin = (req, res, next) => (isAdmin(req.session.user) ? next() : res.status(403).send('Khusus admin.'));
 
