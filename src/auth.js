@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { config } from './config.js';
+import { config, pathUrl } from './config.js';
 import { pool } from './db.js';
 import { layout } from './views.js';
 
@@ -31,12 +31,12 @@ const redirectUri = () => `${config.baseUrl}/auth/callback`;
 if (config.authMode === 'dev') {
   const demo = { dosen: 'Dosen Contoh', staf: 'Staf Contoh', admin: 'Admin Contoh' };
   auth.get('/login', (req, res) => res.send(layout(req, 'Masuk', `<section class="card"><h2>Login percobaan (bukan SSO)</h2>
-    <div class="row">${Object.entries(demo).map(([k, v]) => `<a class="btn" href="/auth/dev/${k}">${v}</a>`).join('')}</div></section>`)));
+    <div class="row">${Object.entries(demo).map(([k, v]) => `<a class="btn" href="${pathUrl(`/auth/dev/${k}`)}">${v}</a>`).join('')}</div></section>`)));
   auth.get('/auth/dev/:who', async (req, res) => {
     const { who } = req.params;
     if (!Object.hasOwn(demo, who)) return res.sendStatus(404);
     await signIn(req, { sub: who, name: demo[who] });
-    res.redirect('/');
+    res.redirect(pathUrl('/'));
   });
 } else {
   auth.get('/login', async (req, res) => {
@@ -72,12 +72,12 @@ if (config.authMode === 'dev') {
     const p = await ur.json();
     if (!p.sub) return res.status(401).send('Data pengguna SSO tidak lengkap.');
     await signIn(req, { sub: String(p.sub), name: p.name || p.preferred_username || String(p.sub), email: p.email });
-    res.redirect('/');
+    res.redirect(pathUrl('/'));
   });
 }
 
 export const isAdmin = (user) => !!user && (config.adminSubs.includes(user.sub) || (config.authMode === 'dev' && user.sub === 'admin'));
-export const requireUser = (req, res, next) => (req.session.user ? next() : res.redirect('/login'));
+export const requireUser = (req, res, next) => (req.session.user ? next() : res.redirect(pathUrl('/login')));
 export const requireAdmin = (req, res, next) => (isAdmin(req.session.user) ? next() : res.status(403).send('Khusus admin.'));
 
 export function checkCsrf(req, res, next) {

@@ -17,7 +17,8 @@ export function validUrl(value) {
     const u = new URL(value.trim());
     if (!['http:', 'https:'].includes(u.protocol) || !u.hostname.includes('.') && u.hostname !== 'localhost') return null;
     if (u.username || u.password) return null;
-    if (u.host === new URL(config.baseUrl).host) return null; // cegah redirect berputar
+    const base = new URL(config.baseUrl);
+    if (u.host === base.host && (!config.basePath || u.pathname === config.basePath || u.pathname.startsWith(`${config.basePath}/`))) return null; // cegah redirect berputar
     return u.href;
   } catch { return null; }
 }

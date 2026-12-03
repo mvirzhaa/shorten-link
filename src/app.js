@@ -5,7 +5,7 @@ import pgSession from 'connect-pg-simple';
 import multer from 'multer';
 import QRCode from 'qrcode';
 import rateLimit from 'express-rate-limit';
-import { config } from './config.js';
+import { config, pathUrl } from './config.js';
 import { pool } from './db.js';
 import { auth, isAdmin, requireUser, requireAdmin, checkCsrf } from './auth.js';
 import { CODE_RE, MONTHS, validUrl, createLink, reuseCode, searchLinks, shortUrl } from './links.js';
@@ -59,14 +59,15 @@ app.get('/:code', async (req, res, next) => {
 });
 
 // --- Rute dengan sesi ---
+const cookiePath = config.basePath || '/';
 app.use(session({
   store: sessionStore, secret: config.sessionSecret, resave: false, saveUninitialized: false, name: 'sid',
-  cookie: { httpOnly: true, sameSite: 'lax', secure: config.production, maxAge: 8 * 3600 * 1000 },
+  cookie: { httpOnly: true, sameSite: 'lax', secure: config.production, path: cookiePath, maxAge: 8 * 3600 * 1000 },
 }));
 app.use(express.urlencoded({ extended: false, limit: '20kb' }));
 app.use(auth);
 
-app.post('/logout', checkCsrf, (req, res) => req.session.destroy(() => res.clearCookie('sid').redirect('/login')));
+app.post('/logout', checkCsrf, (req, res) => req.session.destroy(() => res.clearCookie('sid', { path: cookiePath }).redirect(pathUrl('/login'))));
 
 const pageNo = (v) => Math.min(10000, Math.max(1, parseInt(v, 10) || 1));
 async function list(req, admin) {
@@ -77,11 +78,11 @@ async function list(req, admin) {
 
 async function home(req, res, { error = '', created = null, url = '' } = {}) {
   res.status(error ? 400 : 200).send(layout(req, 'Buat Link', `
-<form class="card" method="post" action="/links">${csrfField(req)}
+<form class="card" method="post" action="${pathUrl('/links')}">${csrfField(req)}
 <label for="url">Link tujuan</label><input id="url" name="url" type="url" required maxlength="4096" value="${esc(url)}" placeholder="https://contoh.com/halaman-yang-panjang">
 <label>Masa aktif</label>${monthSelect()}<div class="err">${esc(error)}</div><button class="full">Generate</button></form>
 ${created ? resultCard(created) : ''}
-<section class="card"><h2>Link saya</h2>${searchBox('/links/list', await list(req, false))}</section>`));
+<section class="card"><h2>Link saya</h2>${searchBox(pathUrl('/links/list'), await list(req, false))}</section>`));
 }
 
 app.get('/', requireUser, async (req, res) => {
@@ -103,7 +104,7 @@ app.post('/links', requireUser, checkCsrf, limiter, async (req, res) => {
   const months = Number(req.body.months || 1);
   if (!url || !MONTHS.includes(months)) return home(req, res, { error: 'Link atau masa aktif tidak valid.', url: req.body.url });
   req.session.createdId = (await createLink(url, req.session.user.id, months)).id;
-  res.redirect(303, '/');
+  res.redirect(303, pathUrl('/'));
 });
 
 // --- Admin ---
@@ -112,14 +113,14 @@ admin.use(requireUser, requireAdmin);
 admin.get('/', async (req, res) => {
   const s = await settings();
   res.send(layout(req, 'Admin', `
-<form class="card" method="post" action="/admin/settings" enctype="multipart/form-data">${csrfField(req)}<h2>Pengaturan iklan</h2>
-${s.has_logo ? '<img class="qr" src="/logo" alt="Logo saat ini">' : ''}
+<form class="card" method="post" action="${pathUrl('/admin/settings')}" enctype="multipart/form-data">${csrfField(req)}<h2>Pengaturan iklan</h2>
+${s.has_logo ? `<img class="qr" src="${pathUrl('/logo')}" alt="Logo saat ini">` : ''}
 <label for="logo">Logo (PNG/JPG, maks. 1 MB)</label><input id="logo" type="file" name="logo" accept="image/png,image/jpeg">
 <label for="text">Teks iklan</label><input id="text" name="ad_text" maxlength="80" value="${esc(s.ad_text)}">
 <label for="dur">Durasi (detik)</label><input id="dur" name="duration" type="number" min="1" max="30" required value="${s.duration}">
 <label class="check"><input type="checkbox" name="enabled" ${s.enabled ? 'checked' : ''}> Tampilkan iklan</label>
-<div class="row"><button>Simpan</button><a class="btn alt" href="/admin/preview" target="_blank">Pratinjau</a></div></form>
-<section class="card"><h2>Semua link</h2>${searchBox('/admin/list', await list(req, true))}</section>`));
+<div class="row"><button>Simpan</button><a class="btn alt" href="${pathUrl('/admin/preview')}" target="_blank">Pratinjau</a></div></form>
+<section class="card"><h2>Semua link</h2>${searchBox(pathUrl('/admin/list'), await list(req, true))}</section>`));
 });
 admin.get('/list', async (req, res) => res.send(await list(req, true)));
 admin.get('/preview', async (req, res) => res.send(adPage(await settings(), { preview: true })));
@@ -138,7 +139,7 @@ admin.post('/settings', upload.single('logo'), checkCsrf, async (req, res) => {
     `UPDATE settings SET ad_text = $1, duration = $2, enabled = $3,
        logo = COALESCE($4, logo), logo_mime = COALESCE($5, logo_mime) WHERE id = 1`,
     [String(req.body.ad_text || '').slice(0, 80), duration, req.body.enabled === 'on', req.file?.buffer ?? null, mime]);
-  res.redirect(303, '/admin');
+  res.redirect(303, pathUrl('/admin'));
 });
 
 admin.post('/reuse', checkCsrf, async (req, res) => {
@@ -149,7 +150,7 @@ admin.post('/reuse', checkCsrf, async (req, res) => {
   // Hanya kode yang sudah pernah ada
   const { rowCount } = await pool.query('SELECT 1 FROM links WHERE code = $1', [code]);
   if (!rowCount || !(await reuseCode(code, url, req.session.user.id, months))) return res.status(409).send('Kode masih aktif atau tidak ditemukan.');
-  res.redirect(303, '/admin');
+  res.redirect(303, pathUrl('/admin'));
 });
 app.use('/admin', admin);
 
